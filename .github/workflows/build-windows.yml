@@ -1,0 +1,199 @@
+name: build-windows
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUILD_TYPE: Release
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  build:
+    name: Build, validate and package
+    runs-on: windows-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          } else {
+            $version = "0.0.0-ci.$($env:GITHUB_RUN_NUMBER)"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Version: $version"
+
+      - name: Set up MSVC x64 environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Cache FetchContent downloads (JUCE, ONNX Runtime)
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}
+          -DCMAKE_C_COMPILER=cl
+          -DCMAKE_CXX_COMPILER=cl
+          -DFETCHCONTENT_BASE_DIR="${{ github.workspace }}/.deps"
+          -DFETCHCONTENT_UPDATES_DISCONNECTED=ON
+          -DPSSM_BUILD_TESTS=ON
+
+      - name: Build (Standalone, VST3, tests)
+        run: cmake --build build --parallel
+
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure --timeout 300
+
+      - name: Cache model weights
+        id: weights-cache
+        uses: actions/cache@v4
+        with:
+          path: stage/Models
+          key: weights-${{ hashFiles('assets/manifest.json') }}
+
+      - name: Download model weights (multi-head, per year)
+        if: steps.weights-cache.outputs.cache-hit != 'true'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+
+          $manifestPath = Join-Path $env:GITHUB_WORKSPACE 'assets/manifest.json'
+          if (-not (Test-Path $manifestPath)) {
+            throw "assets/manifest.json not found. Expected schema: { `"files`": [ { `"path`": `"2015/head_0.onnx`", `"url`": `"https://...`", `"sha256`": `"...`" } ] }"
+          }
+
+          $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+          if (-not $manifest.files -or $manifest.files.Count -eq 0) {
+            throw 'assets/manifest.json has no entries in "files".'
+          }
+
+          $modelsRoot = Join-Path $env:GITHUB_WORKSPACE 'stage/Models'
+          New-Item -ItemType Directory -Force -Path $modelsRoot | Out-Null
+
+          foreach ($f in $manifest.files) {
+            $target = Join-Path $modelsRoot $f.path
+            New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
+            Write-Host "Downloading $($f.path)"
+            Invoke-WebRequest -Uri $f.url -OutFile $target -MaximumRetryCount 5 -RetryIntervalSec 10
+            $actual = (Get-FileHash -Path $target -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $f.sha256.ToLowerInvariant()) {
+              throw "SHA256 mismatch for $($f.path): expected $($f.sha256), got $actual"
+            }
+          }
+          Write-Host "Downloaded $($manifest.files.Count) model file(s)."
+
+      - name: Stage build outputs
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $artefacts = Join-Path $env:GITHUB_WORKSPACE 'build/PianoSSM_artefacts'
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'stage'
+
+          $standaloneDir = Get-ChildItem -Path $artefacts -Recurse -Directory -Filter 'Standalone' | Select-Object -First 1
+          if (-not $standaloneDir) { throw 'Standalone output directory not found.' }
+          $vst3Bundle = Get-ChildItem -Path $artefacts -Recurse -Directory -Filter '*.vst3' | Select-Object -First 1
+          if (-not $vst3Bundle) { throw 'VST3 bundle not found.' }
+
+          $standaloneStage = Join-Path $stage 'Standalone'
+          $vst3Stage = Join-Path $stage 'VST3'
+          New-Item -ItemType Directory -Force -Path $standaloneStage, $vst3Stage | Out-Null
+
+          Copy-Item -Path (Join-Path $standaloneDir.FullName '*') -Destination $standaloneStage -Recurse -Force -Exclude '*.pdb', '*.ilk', '*.exp', '*.lib'
+          Copy-Item -Path $vst3Bundle.FullName -Destination $vst3Stage -Recurse -Force
+
+          if (-not (Test-Path (Join-Path $standaloneStage 'onnxruntime.dll'))) { throw 'onnxruntime.dll missing next to the Standalone exe.' }
+          Get-ChildItem -Path $stage -Recurse -File | Where-Object { $_.FullName -notlike '*\Models\*' } | ForEach-Object { Write-Host $_.FullName.Substring($stage.Length) }
+
+      - name: Download pluginval
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest -Uri 'https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip' -OutFile pluginval.zip -MaximumRetryCount 5 -RetryIntervalSec 10
+          Expand-Archive -Path pluginval.zip -DestinationPath pluginval -Force
+
+      - name: Validate VST3 with pluginval
+        env:
+          PSSM_MODEL_DIR: ${{ github.workspace }}\stage\Models
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Get-ChildItem -Path pluginval -Recurse -Filter 'pluginval.exe' | Select-Object -First 1
+          if (-not $exe) { throw 'pluginval.exe not found.' }
+          $vst3 = Get-ChildItem -Path 'stage/VST3' -Directory -Filter '*.vst3' | Select-Object -First 1
+          if (-not $vst3) { throw 'Staged VST3 bundle not found.' }
+
+          $logs = Join-Path $env:GITHUB_WORKSPACE 'pluginval-logs'
+          New-Item -ItemType Directory -Force -Path $logs | Out-Null
+
+          & $exe.FullName --strictness-level 5 --validate-in-process --timeout-ms 180000 --output-dir $logs $vst3.FullName
+          if ($LASTEXITCODE -ne 0) { throw "pluginval failed with exit code $LASTEXITCODE" }
+
+      - name: Ensure Inno Setup is installed
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path $iscc)) { throw 'ISCC.exe not found after installation.' }
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+
+      - name: Build one-click installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = Join-Path $env:GITHUB_WORKSPACE 'dist'
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          & $env:ISCC "/DAppVersion=${{ steps.ver.outputs.version }}" "/DStageDir=$($env:GITHUB_WORKSPACE)\stage" "/DOutputDir=$dist" 'installer\PianoSSM.iss'
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+      - name: Package portable zips
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = '${{ steps.ver.outputs.version }}'
+          Compress-Archive -Path 'stage/VST3/*' -DestinationPath "dist/Piano-SSM-XL-VST3-win-x64-$v.zip" -Force
+          Compress-Archive -Path 'stage/Standalone/*' -DestinationPath "dist/Piano-SSM-XL-Standalone-win-x64-$v.zip" -Force
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: piano-ssm-xl-windows-x64
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Upload pluginval logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pluginval-logs
+          path: pluginval-logs
+          if-no-files-found: ignore
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

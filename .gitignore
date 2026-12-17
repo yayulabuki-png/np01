@@ -1,0 +1,9 @@
+build/
+.deps/
+stage/
+dist/
+pluginval/
+pluginval-logs/
+pluginval.zip
+*.user
+.vs/
