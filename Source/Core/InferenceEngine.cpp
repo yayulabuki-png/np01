@@ -1,5 +1,7 @@
 #include "InferenceEngine.h"
 
+#include <juce_cryptography/juce_cryptography.h>
+
 #include <onnxruntime_cxx_api.h>
 
 #include <algorithm>
