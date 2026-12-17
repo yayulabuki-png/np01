@@ -78,7 +78,7 @@ jobs:
       - name: Unit tests
         env:
           PSSM_TEST_MODEL_DIR: ${{ runner.temp }}\pssm-test-models
-        run: ctest --test-dir build --output-on-failure --timeout 300
+        run: ctest --test-dir build --output-on-failure --verbose --timeout 300
 
       - name: Check whether the plugin sources exist yet
         id: gate
