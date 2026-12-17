@@ -66,48 +66,71 @@ jobs:
       - name: Build (Standalone, VST3, tests)
         run: cmake --build build --parallel
 
+      - name: Generate ONNX test models
+        env:
+          PSSM_TEST_MODEL_DIR: ${{ runner.temp }}\pssm-test-models
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --quiet onnx numpy
+          python Tests/tools/make_test_models.py $env:PSSM_TEST_MODEL_DIR
+          if ($LASTEXITCODE -ne 0) { throw 'Test model generation failed' }
+
       - name: Unit tests
+        env:
+          PSSM_TEST_MODEL_DIR: ${{ runner.temp }}\pssm-test-models
         run: ctest --test-dir build --output-on-failure --timeout 300
 
+      - name: Check whether the plugin sources exist yet
+        id: gate
+        run: |
+          $count = 0
+          if (Test-Path 'Source/Plugin') {
+            $count = (Get-ChildItem -Path 'Source/Plugin' -Recurse -Filter '*.cpp' | Measure-Object).Count
+          }
+          "plugin=$(($count -gt 0).ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          Write-Host "Plugin sources found: $count"
+
       - name: Cache model weights
+        if: steps.gate.outputs.plugin == 'true'
         id: weights-cache
         uses: actions/cache@v4
         with:
           path: stage/Models
-          key: weights-${{ hashFiles('assets/manifest.json') }}
+          key: weights-${{ hashFiles('models/models_manifest.json') }}
 
       - name: Download model weights (multi-head, per year)
-        if: steps.weights-cache.outputs.cache-hit != 'true'
+        if: steps.gate.outputs.plugin == 'true' && steps.weights-cache.outputs.cache-hit != 'true'
         run: |
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
 
-          $manifestPath = Join-Path $env:GITHUB_WORKSPACE 'assets/manifest.json'
-          if (-not (Test-Path $manifestPath)) {
-            throw "assets/manifest.json not found. Expected schema: { `"files`": [ { `"path`": `"2015/head_0.onnx`", `"url`": `"https://...`", `"sha256`": `"...`" } ] }"
-          }
+          $manifestPath = Join-Path $env:GITHUB_WORKSPACE 'models/models_manifest.json'
+          if (-not (Test-Path $manifestPath)) { throw 'models/models_manifest.json not found.' }
 
           $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
-          if (-not $manifest.files -or $manifest.files.Count -eq 0) {
-            throw 'assets/manifest.json has no entries in "files".'
-          }
-
           $modelsRoot = Join-Path $env:GITHUB_WORKSPACE 'stage/Models'
           New-Item -ItemType Directory -Force -Path $modelsRoot | Out-Null
 
-          foreach ($f in $manifest.files) {
-            $target = Join-Path $modelsRoot $f.path
-            New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
-            Write-Host "Downloading $($f.path)"
-            Invoke-WebRequest -Uri $f.url -OutFile $target -MaximumRetryCount 5 -RetryIntervalSec 10
-            $actual = (Get-FileHash -Path $target -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($actual -ne $f.sha256.ToLowerInvariant()) {
-              throw "SHA256 mismatch for $($f.path): expected $($f.sha256), got $actual"
+          $count = 0
+          foreach ($year in $manifest.years) {
+            foreach ($head in $year.heads) {
+              if (-not $head.url) { throw "Head $($year.year)/$($head.id) has no url in models_manifest.json" }
+              $target = Join-Path $modelsRoot $head.file
+              New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
+              Write-Host "Downloading $($head.file)"
+              Invoke-WebRequest -Uri $head.url -OutFile $target -MaximumRetryCount 5 -RetryIntervalSec 10
+              $actual = (Get-FileHash -Path $target -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($actual -ne $head.sha256.ToLowerInvariant()) {
+                throw "SHA256 mismatch for $($head.file): expected $($head.sha256), got $actual"
+              }
+              $count++
             }
           }
-          Write-Host "Downloaded $($manifest.files.Count) model file(s)."
+          Copy-Item -Path $manifestPath -Destination (Join-Path $modelsRoot 'models_manifest.json') -Force
+          Write-Host "Downloaded $count model file(s)."
 
       - name: Stage build outputs
+        if: steps.gate.outputs.plugin == 'true'
         run: |
           $ErrorActionPreference = 'Stop'
           $artefacts = Join-Path $env:GITHUB_WORKSPACE 'build/PianoSSM_artefacts'
@@ -129,6 +152,7 @@ jobs:
           Get-ChildItem -Path $stage -Recurse -File | Where-Object { $_.FullName -notlike '*\Models\*' } | ForEach-Object { Write-Host $_.FullName.Substring($stage.Length) }
 
       - name: Download pluginval
+        if: steps.gate.outputs.plugin == 'true'
         run: |
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
@@ -136,6 +160,7 @@ jobs:
           Expand-Archive -Path pluginval.zip -DestinationPath pluginval -Force
 
       - name: Validate VST3 with pluginval
+        if: steps.gate.outputs.plugin == 'true'
         env:
           PSSM_MODEL_DIR: ${{ github.workspace }}\stage\Models
         run: |
@@ -152,6 +177,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "pluginval failed with exit code $LASTEXITCODE" }
 
       - name: Ensure Inno Setup is installed
+        if: steps.gate.outputs.plugin == 'true'
         run: |
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           if (-not (Test-Path $iscc)) {
@@ -161,6 +187,7 @@ jobs:
           "ISCC=$iscc" >> $env:GITHUB_ENV
 
       - name: Build one-click installer
+        if: steps.gate.outputs.plugin == 'true'
         run: |
           $ErrorActionPreference = 'Stop'
           $dist = Join-Path $env:GITHUB_WORKSPACE 'dist'
@@ -169,6 +196,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
       - name: Package portable zips
+        if: steps.gate.outputs.plugin == 'true'
         run: |
           $ErrorActionPreference = 'Stop'
           $v = '${{ steps.ver.outputs.version }}'
@@ -177,6 +205,7 @@ jobs:
           Get-ChildItem dist | Format-Table Name, Length
 
       - name: Upload build artifacts
+        if: steps.gate.outputs.plugin == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: piano-ssm-xl-windows-x64
@@ -184,7 +213,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload pluginval logs
-        if: always()
+        if: steps.gate.outputs.plugin == 'true' && always()
         uses: actions/upload-artifact@v4
         with:
           name: pluginval-logs
@@ -192,7 +221,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.gate.outputs.plugin == 'true' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*

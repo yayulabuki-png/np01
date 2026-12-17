@@ -68,72 +68,74 @@ file(GLOB_RECURSE PSSM_PLUGIN_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_
 if(NOT PSSM_CORE_SOURCES)
   message(FATAL_ERROR "No sources found in Source/Core (*.cpp).")
 endif()
-if(NOT PSSM_PLUGIN_SOURCES)
-  message(FATAL_ERROR "No sources found in Source/Plugin (*.cpp).")
+
+# ---------------------------------------------------------------------------
+# Core (engine + manifest, no GUI). An INTERFACE library: its sources are compiled into every target that
+# links it (plugin, tests), together with the JUCE modules, so the JUCE module code exists exactly once per
+# binary. This is the "shared code" pattern of the JUCE CMake examples.
+# ---------------------------------------------------------------------------
+add_library(PianoSSMCore INTERFACE)
+target_sources(PianoSSMCore INTERFACE ${PSSM_CORE_SOURCES})
+target_include_directories(PianoSSMCore INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+target_compile_features(PianoSSMCore INTERFACE cxx_std_20)
+target_compile_definitions(PianoSSMCore INTERFACE
+  JUCE_WEB_BROWSER=0
+  JUCE_USE_CURL=0
+  JUCE_VST3_CAN_REPLACE_VST2=0)
+target_link_libraries(PianoSSMCore INTERFACE
+  juce::juce_core
+  juce::juce_cryptography
+  juce::juce_audio_basics
+  onnxruntime::onnxruntime
+  juce::juce_recommended_config_flags
+  juce::juce_recommended_warning_flags)
+
+# ---------------------------------------------------------------------------
+# Plugin: Standalone (.exe) + VST3 (.vst3). Skipped until Source/Plugin contains sources.
+# ---------------------------------------------------------------------------
+if(PSSM_PLUGIN_SOURCES)
+  juce_add_plugin(PianoSSM
+    COMPANY_NAME                NP01
+    BUNDLE_ID                   com.np01.pianossm
+    PRODUCT_NAME                "Piano-SSM XL"
+    PLUGIN_MANUFACTURER_CODE    Np01
+    PLUGIN_CODE                 Pssm
+    FORMATS                     Standalone VST3
+    VST3_CATEGORIES             Instrument Synth
+    IS_SYNTH                    TRUE
+    NEEDS_MIDI_INPUT            TRUE
+    NEEDS_MIDI_OUTPUT           FALSE
+    IS_MIDI_EFFECT              FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+    COPY_PLUGIN_AFTER_BUILD     FALSE)
+
+  target_sources(PianoSSM PRIVATE ${PSSM_PLUGIN_SOURCES})
+
+  target_compile_definitions(PianoSSM PUBLIC
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_VST3_CAN_REPLACE_VST2=0)
+
+  target_link_libraries(PianoSSM
+    PRIVATE
+      PianoSSMCore
+      juce::juce_audio_utils
+      juce::juce_gui_extra
+    PUBLIC
+      juce::juce_recommended_config_flags
+      juce::juce_recommended_warning_flags)
+
+  # onnxruntime.dll is delay-loaded; InferenceEngine::prepare() loads it by full path from the plugin's own
+  # folder first (the host exe folder is searched by default, and System32 may contain an older
+  # Windows-bundled onnxruntime.dll that would otherwise be picked up).
+  target_link_libraries(PianoSSM PUBLIC delayimp)
+  target_link_options(PianoSSM PUBLIC "/DELAYLOAD:onnxruntime.dll")
+
+  pssm_copy_ort_dlls(PianoSSM_Standalone)
+  pssm_copy_ort_dlls(PianoSSM_VST3)
+else()
+  message(WARNING "Source/Plugin has no .cpp files yet: the Standalone and VST3 targets are skipped.")
 endif()
-
-# ---------------------------------------------------------------------------
-# Core library (engine + DSP, no GUI) shared by the plugin and the tests
-# ---------------------------------------------------------------------------
-add_library(PianoSSMCore STATIC ${PSSM_CORE_SOURCES})
-target_include_directories(PianoSSMCore PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Source")
-target_compile_features(PianoSSMCore PUBLIC cxx_std_20)
-target_compile_definitions(PianoSSMCore PUBLIC
-  JUCE_WEB_BROWSER=0
-  JUCE_USE_CURL=0
-  JUCE_VST3_CAN_REPLACE_VST2=0)
-target_link_libraries(PianoSSMCore
-  PUBLIC
-    juce::juce_core
-    juce::juce_audio_basics
-    juce::juce_dsp
-    onnxruntime::onnxruntime
-  PRIVATE
-    juce::juce_recommended_config_flags
-    juce::juce_recommended_warning_flags)
-
-# ---------------------------------------------------------------------------
-# Plugin: Standalone (.exe) + VST3 (.vst3)
-# ---------------------------------------------------------------------------
-juce_add_plugin(PianoSSM
-  COMPANY_NAME                NP01
-  BUNDLE_ID                   com.np01.pianossm
-  PRODUCT_NAME                "Piano-SSM XL"
-  PLUGIN_MANUFACTURER_CODE    Np01
-  PLUGIN_CODE                 Pssm
-  FORMATS                     Standalone VST3
-  VST3_CATEGORIES             Instrument Synth
-  IS_SYNTH                    TRUE
-  NEEDS_MIDI_INPUT            TRUE
-  NEEDS_MIDI_OUTPUT           FALSE
-  IS_MIDI_EFFECT              FALSE
-  EDITOR_WANTS_KEYBOARD_FOCUS TRUE
-  COPY_PLUGIN_AFTER_BUILD     FALSE)
-
-target_sources(PianoSSM PRIVATE ${PSSM_PLUGIN_SOURCES})
-
-target_compile_definitions(PianoSSM PUBLIC
-  JUCE_WEB_BROWSER=0
-  JUCE_USE_CURL=0
-  JUCE_VST3_CAN_REPLACE_VST2=0)
-
-target_link_libraries(PianoSSM
-  PRIVATE
-    PianoSSMCore
-    juce::juce_audio_utils
-    juce::juce_gui_extra
-  PUBLIC
-    juce::juce_recommended_config_flags
-    juce::juce_recommended_warning_flags)
-
-# onnxruntime.dll is delay-loaded so the plugin can load it by full path from its own
-# folder (the host exe folder is searched by default, and System32 may contain an older
-# Windows-bundled onnxruntime.dll that would otherwise be picked up).
-target_link_libraries(PianoSSM PUBLIC delayimp)
-target_link_options(PianoSSM PUBLIC "/DELAYLOAD:onnxruntime.dll")
-
-pssm_copy_ort_dlls(PianoSSM_Standalone)
-pssm_copy_ort_dlls(PianoSSM_VST3)
 
 # ---------------------------------------------------------------------------
 # Tests
@@ -147,13 +149,11 @@ if(PSSM_BUILD_TESTS)
   endif()
 
   add_executable(PianoSSMTests ${PSSM_TEST_SOURCES})
-  target_link_libraries(PianoSSMTests
-    PRIVATE
-      PianoSSMCore
-      juce::juce_recommended_config_flags
-      juce::juce_recommended_warning_flags)
+  target_link_libraries(PianoSSMTests PRIVATE PianoSSMCore)
   pssm_copy_ort_dlls(PianoSSMTests)
 
   add_test(NAME PianoSSMTests COMMAND PianoSSMTests)
-  set_tests_properties(PianoSSMTests PROPERTIES TIMEOUT 300)
+  set_tests_properties(PianoSSMTests PROPERTIES
+    TIMEOUT 300
+    ENVIRONMENT "PSSM_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
