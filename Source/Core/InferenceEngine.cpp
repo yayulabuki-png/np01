@@ -645,6 +645,20 @@ struct InferenceEngine::Impl : public juce::Thread
             fadeDone = false;
         }
 
+        if (options.carryStateOnSwap && active != nullptr && ! active->failed
+            && active->stateIn.size() == next->stateIn.size())
+        {
+            bool sameLayout = true;
+
+            for (size_t i = 0; i < next->stateIn.size(); ++i)
+                sameLayout = sameLayout && active->stateIn[i].size() == next->stateIn[i].size();
+
+            if (sameLayout)
+                for (size_t i = 0; i < next->stateIn.size(); ++i)
+                    std::memcpy (next->stateIn[i].data(), active->stateIn[i].data(),
+                                 next->stateIn[i].size() * sizeof (float));
+        }
+
         if (active != nullptr)
         {
             if (fadeLen > 0 && ! active->failed)

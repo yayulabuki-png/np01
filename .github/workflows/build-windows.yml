@@ -16,6 +16,10 @@ concurrency:
 
 env:
   BUILD_TYPE: Release
+  PYTHONUTF8: '1'
+  # Upstream sources of the model (pinned): domdal/piano-ssm (weights, model code) and its S-Edge_PianoSSM submodule
+  PIANO_SSM_COMMIT: 68dfff3c31d0bbc298b49a9fbd851be63df98ef4
+  S_EDGE_COMMIT: 17ee57444ed1d5ae30d14093d2d6f5eb542f0c02
 
 defaults:
   run:
@@ -41,6 +45,35 @@ jobs:
           }
           "version=$version" >> $env:GITHUB_OUTPUT
           Write-Host "Version: $version"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: tools/requirements.txt
+
+      - name: Install conversion tools
+        run: python -m pip install --quiet -r tools/requirements.txt
+
+      - name: Fetch pinned upstream model sources
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git clone --quiet https://github.com/domdal/piano-ssm upstream/piano-ssm
+          if ($LASTEXITCODE -ne 0) { throw 'clone of domdal/piano-ssm failed' }
+          git -C upstream/piano-ssm checkout --quiet $env:PIANO_SSM_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw 'checkout of the pinned piano-ssm commit failed' }
+          git clone --quiet https://github.com/domdal/S-Edge_PianoSSM upstream/piano-ssm/S-Edge_PianoSSM
+          if ($LASTEXITCODE -ne 0) { throw 'clone of domdal/S-Edge_PianoSSM failed' }
+          git -C upstream/piano-ssm/S-Edge_PianoSSM checkout --quiet $env:S_EDGE_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw 'checkout of the pinned S-Edge_PianoSSM commit failed' }
+
+      - name: Convert weights to ONNX and verify against PyTorch
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python tools/convert_pianossm.py --upstream upstream/piano-ssm --out stage/Models --parity-dir "$env:RUNNER_TEMP/pssm-parity"
+          if ($LASTEXITCODE -ne 0) { throw 'Model conversion or verification failed' }
+          Get-ChildItem stage/Models -Recurse -File | Measure-Object -Property Length -Sum | ForEach-Object { Write-Host "Models: $($_.Count) files, $([math]::Round($_.Sum / 1MB, 1)) MB" }
 
       - name: Set up MSVC x64 environment
         uses: ilammy/msvc-dev-cmd@v1
@@ -71,13 +104,14 @@ jobs:
           PSSM_TEST_MODEL_DIR: ${{ runner.temp }}\pssm-test-models
         run: |
           $ErrorActionPreference = 'Stop'
-          python -m pip install --quiet onnx numpy
           python Tests/tools/make_test_models.py $env:PSSM_TEST_MODEL_DIR
           if ($LASTEXITCODE -ne 0) { throw 'Test model generation failed' }
 
       - name: Unit tests
         env:
           PSSM_TEST_MODEL_DIR: ${{ runner.temp }}\pssm-test-models
+          PSSM_MODEL_DIR: ${{ github.workspace }}\stage\Models
+          PSSM_PARITY_DIR: ${{ runner.temp }}\pssm-parity
         run: ctest --test-dir build --output-on-failure --verbose --timeout 300
 
       - name: Check whether the plugin sources exist yet
@@ -89,45 +123,6 @@ jobs:
           }
           "plugin=$(($count -gt 0).ToString().ToLower())" >> $env:GITHUB_OUTPUT
           Write-Host "Plugin sources found: $count"
-
-      - name: Cache model weights
-        if: steps.gate.outputs.plugin == 'true'
-        id: weights-cache
-        uses: actions/cache@v4
-        with:
-          path: stage/Models
-          key: weights-${{ hashFiles('models/models_manifest.json') }}
-
-      - name: Download model weights (multi-head, per year)
-        if: steps.gate.outputs.plugin == 'true' && steps.weights-cache.outputs.cache-hit != 'true'
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $ProgressPreference = 'SilentlyContinue'
-
-          $manifestPath = Join-Path $env:GITHUB_WORKSPACE 'models/models_manifest.json'
-          if (-not (Test-Path $manifestPath)) { throw 'models/models_manifest.json not found.' }
-
-          $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
-          $modelsRoot = Join-Path $env:GITHUB_WORKSPACE 'stage/Models'
-          New-Item -ItemType Directory -Force -Path $modelsRoot | Out-Null
-
-          $count = 0
-          foreach ($year in $manifest.years) {
-            foreach ($head in $year.heads) {
-              if (-not $head.url) { throw "Head $($year.year)/$($head.id) has no url in models_manifest.json" }
-              $target = Join-Path $modelsRoot $head.file
-              New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
-              Write-Host "Downloading $($head.file)"
-              Invoke-WebRequest -Uri $head.url -OutFile $target -MaximumRetryCount 5 -RetryIntervalSec 10
-              $actual = (Get-FileHash -Path $target -Algorithm SHA256).Hash.ToLowerInvariant()
-              if ($actual -ne $head.sha256.ToLowerInvariant()) {
-                throw "SHA256 mismatch for $($head.file): expected $($head.sha256), got $actual"
-              }
-              $count++
-            }
-          }
-          Copy-Item -Path $manifestPath -Destination (Join-Path $modelsRoot 'models_manifest.json') -Force
-          Write-Host "Downloaded $count model file(s)."
 
       - name: Stage build outputs
         if: steps.gate.outputs.plugin == 'true'

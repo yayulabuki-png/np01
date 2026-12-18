@@ -59,6 +59,7 @@ struct EngineTests : public juce::UnitTest
 
         testStreamingAndState (*manifest, root);
         testHotSwap (*manifest, root);
+        testCarryState (*manifest, root);
         testErrors (*manifest, root);
     }
 
@@ -200,6 +201,45 @@ struct EngineTests : public juce::UnitTest
                 expect (std::isfinite (s));
 
         engine.collectGarbage();
+    }
+
+    void testCarryState (const pssm::ModelManifest& manifest, const juce::File& root)
+    {
+        beginTest ("carries the SSM state across a head swap when asked to");
+
+        pssm::InferenceEngine engine;
+        pssm::InferenceEngine::Options options;
+        options.crossfadeFrames = 0;
+        options.carryStateOnSwap = true;
+        juce::String error;
+        expect (engine.prepare (manifest, root, options, error), error);
+
+        engine.requestHead (2001, 0);
+        expect (waitUntilReady (engine, 20000), engine.getLastError());
+        engine.reset();
+
+        std::vector<float> zeros ((size_t) frame, 0.0f), out ((size_t) frame, 0.0f);
+        const float* inPtr[1] = { zeros.data() };
+        float* outPtr[1] = { out.data() };
+
+        // Six frames on head 0: its state counter ends at 6.
+        for (int i = 0; i < 6; ++i)
+            engine.process (inPtr, 1, outPtr, 1, frame);
+
+        engine.requestHead (2001, 1);
+        expect (waitUntilReady (engine, 20000), engine.getLastError());
+
+        // This block still plays the last frame of head 0 (value 5) and adopts head 1, which continues at counter 6.
+        engine.process (inPtr, 1, outPtr, 1, frame);
+        expectEquals (engine.getActiveHead(), 1);
+
+        for (int j = 0; j < 4; ++j)
+        {
+            engine.process (inPtr, 1, outPtr, 1, frame);
+
+            for (float s : out)
+                expectWithinAbsoluteError (s, 6.0f + (float) j, 1.0e-4f);
+        }
     }
 
     void testErrors (const pssm::ModelManifest& manifest, const juce::File& root)

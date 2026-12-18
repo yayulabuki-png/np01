@@ -30,6 +30,11 @@ public:
         bool verifyHashOnLoad = true;   // compare the model file with the manifest SHA-256 before loading
         int intraOpThreads = 1;
         int crossfadeFrames = 2;        // frames over which the previous head fades out after a swap (0 = hard cut)
+
+        // When a new head replaces the active one, start it with the SSM state of the active head instead of a zero
+        // state. Only valid for heads that share one backbone (as the year heads of Piano-SSM do): the new head then
+        // continues the sound that is ringing instead of starting from silence.
+        bool carryStateOnSwap = false;
     };
 
     enum class LoadState

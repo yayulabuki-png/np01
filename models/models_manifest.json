@@ -1,39 +1,160 @@
 {
-  "_readme": "SAMPLE manifest for Piano-SSM XL. Replace the url, sha256 and size_bytes values with the real weight files before building a release. Tensor shapes must be fixed (no dynamic dimensions). Only float32 tensors are supported.",
+  "_readme": "SAMPLE of the manifest that tools/convert_pianossm.py generates in CI (hashes and sizes are placeholders). Used by the unit tests; do not rely on it at runtime.",
   "schema_version": 1,
-  "model_family": "Piano-SSM XL",
+  "model_family": "Piano-SSM XL (MAESTRO multi-head)",
   "sample_rate": 44100,
-  "default": { "year": 2015, "head": 0 },
+  "default": {
+    "year": 2009,
+    "head": 0
+  },
+  "midi": {
+    "rate": 1764,
+    "samples_per_step": 25,
+    "first_note": 21,
+    "num_notes": 88,
+    "velocity_divisor": 127
+  },
   "io": {
-    "frame_size": 512,
-    "channels": 2,
+    "frame_size": 200,
+    "channels": 1,
     "audio_layout": "channels_first",
-    "audio_input": { "name": "audio_in", "shape": [1, 2, 512] },
-    "audio_output": { "name": "audio_out", "shape": [1, 2, 512] },
+    "audio_output": {
+      "name": "audio_out",
+      "shape": [
+        1,
+        1,
+        200
+      ]
+    },
     "control_inputs": [
-      { "name": "control", "shape": [1, 16] }
+      {
+        "name": "midi",
+        "shape": [
+          1,
+          8,
+          88
+        ]
+      }
     ],
     "states": [
-      { "input": "state_in", "output": "state_out", "shape": [1, 8, 256] }
+      {
+        "input": "state0_in",
+        "output": "state0_out",
+        "shape": [
+          1,
+          2,
+          256
+        ]
+      },
+      {
+        "input": "state1_in",
+        "output": "state1_out",
+        "shape": [
+          1,
+          2,
+          256
+        ]
+      },
+      {
+        "input": "state2_in",
+        "output": "state2_out",
+        "shape": [
+          1,
+          2,
+          256
+        ]
+      },
+      {
+        "input": "state3_in",
+        "output": "state3_out",
+        "shape": [
+          1,
+          2,
+          256
+        ]
+      }
     ]
   },
   "years": [
     {
-      "year": 2010,
+      "year": 2004,
       "heads": [
         {
           "id": 0,
-          "name": "2010 / Head 0",
-          "file": "2010/head_0.onnx",
-          "url": "https://github.com/yayulabuki-png/np01/releases/download/weights-v1/2010_head_0.onnx",
+          "name": "MAESTRO 2004",
+          "file": "2004/head_0.onnx",
           "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
           "size_bytes": 0
-        },
+        }
+      ]
+    },
+    {
+      "year": 2006,
+      "heads": [
         {
-          "id": 1,
-          "name": "2010 / Head 1",
-          "file": "2010/head_1.onnx",
-          "url": "https://github.com/yayulabuki-png/np01/releases/download/weights-v1/2010_head_1.onnx",
+          "id": 0,
+          "name": "MAESTRO 2006",
+          "file": "2006/head_0.onnx",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "size_bytes": 0
+        }
+      ]
+    },
+    {
+      "year": 2008,
+      "heads": [
+        {
+          "id": 0,
+          "name": "MAESTRO 2008",
+          "file": "2008/head_0.onnx",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "size_bytes": 0
+        }
+      ]
+    },
+    {
+      "year": 2009,
+      "heads": [
+        {
+          "id": 0,
+          "name": "MAESTRO 2009",
+          "file": "2009/head_0.onnx",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "size_bytes": 0
+        }
+      ]
+    },
+    {
+      "year": 2011,
+      "heads": [
+        {
+          "id": 0,
+          "name": "MAESTRO 2011",
+          "file": "2011/head_0.onnx",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "size_bytes": 0
+        }
+      ]
+    },
+    {
+      "year": 2013,
+      "heads": [
+        {
+          "id": 0,
+          "name": "MAESTRO 2013",
+          "file": "2013/head_0.onnx",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "size_bytes": 0
+        }
+      ]
+    },
+    {
+      "year": 2014,
+      "heads": [
+        {
+          "id": 0,
+          "name": "MAESTRO 2014",
+          "file": "2014/head_0.onnx",
           "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
           "size_bytes": 0
         }
@@ -44,24 +165,34 @@
       "heads": [
         {
           "id": 0,
-          "name": "2015 / Head 0",
+          "name": "MAESTRO 2015",
           "file": "2015/head_0.onnx",
-          "url": "https://github.com/yayulabuki-png/np01/releases/download/weights-v1/2015_head_0.onnx",
           "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
           "size_bytes": 0
-        },
+        }
+      ]
+    },
+    {
+      "year": 2017,
+      "heads": [
         {
-          "id": 1,
-          "name": "2015 / Head 1",
-          "file": "2015/head_1.onnx",
-          "url": "https://github.com/yayulabuki-png/np01/releases/download/weights-v1/2015_head_1.onnx",
+          "id": 0,
+          "name": "MAESTRO 2017",
+          "file": "2017/head_0.onnx",
           "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-          "size_bytes": 0,
-          "io": {
-            "states": [
-              { "input": "state_in", "output": "state_out", "shape": [1, 8, 256] }
-            ]
-          }
+          "size_bytes": 0
+        }
+      ]
+    },
+    {
+      "year": 2018,
+      "heads": [
+        {
+          "id": 0,
+          "name": "MAESTRO 2018",
+          "file": "2018/head_0.onnx",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "size_bytes": 0
         }
       ]
     }
