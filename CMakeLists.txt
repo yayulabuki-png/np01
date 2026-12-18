@@ -70,19 +70,17 @@ if(NOT PSSM_CORE_SOURCES)
 endif()
 
 # ---------------------------------------------------------------------------
-# Core (engine + manifest, no GUI). An INTERFACE library: its sources are compiled into every target that
-# links it (plugin, tests), together with the JUCE modules, so the JUCE module code exists exactly once per
-# binary. This is the "shared code" pattern of the JUCE CMake examples.
+# Core (engine + manifest). STATIC so JUCE module amalgamation (core, cryptography,
+# audio_basics) is compiled/linked once and headers like juce::SHA256 are visible.
 # ---------------------------------------------------------------------------
-add_library(PianoSSMCore INTERFACE)
-target_sources(PianoSSMCore INTERFACE ${PSSM_CORE_SOURCES})
-target_include_directories(PianoSSMCore INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
-target_compile_features(PianoSSMCore INTERFACE cxx_std_20)
-target_compile_definitions(PianoSSMCore INTERFACE
+add_library(PianoSSMCore STATIC ${PSSM_CORE_SOURCES})
+target_include_directories(PianoSSMCore PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+target_compile_features(PianoSSMCore PUBLIC cxx_std_20)
+target_compile_definitions(PianoSSMCore PUBLIC
   JUCE_WEB_BROWSER=0
   JUCE_USE_CURL=0
   JUCE_VST3_CAN_REPLACE_VST2=0)
-target_link_libraries(PianoSSMCore INTERFACE
+target_link_libraries(PianoSSMCore PUBLIC
   juce::juce_core
   juce::juce_cryptography
   juce::juce_audio_basics
